@@ -12,7 +12,7 @@ Sqids is not encryption. Anyone can decode an ID, so do not put secrets in it.
 
 ```toml
 [dependencies]
-"github.com/Allianaab2m/sqids-emela" = "v0.1.0"
+"github.com/Allianaab2m/sqids-emela" = "v0.1.0" # x-release-please-version
 ```
 
 The root module is `Sqids`.
@@ -85,6 +85,10 @@ emela test                 # js
 emela test --target native
 emela test --target wasm
 ```
+
+## Releasing
+
+Commits follow Conventional Commits. Every push to main updates a release PR (release-please); merging it bumps `Pome.toml`, tags `vX.Y.Z` and publishes a GitHub Release. In 0.x, `feat!:` and `fix!:` bump the minor version, and `feat:` and `fix:` the patch version.
 
 ## License
 
