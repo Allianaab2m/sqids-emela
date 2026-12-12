@@ -1,4 +1,4 @@
-# squids-emela
+# sqids-emela
 
 [Sqids](https://sqids.org) for [Emela](https://emela.dev): short, unique, URL-safe IDs from numbers, and back.
 
@@ -12,7 +12,7 @@ Sqids is not encryption. Anyone can decode an ID, so do not put secrets in it.
 
 ```toml
 [dependencies]
-"github.com/Allianaab2m/squids-emela" = "v0.1.0"
+"github.com/Allianaab2m/sqids-emela" = "v0.1.0"
 ```
 
 The root module is `Sqids`.
