@@ -22,5 +22,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      # The wasm target runs the tests on wasmtime.
+      - if: matrix.target == 'wasm'
+        uses: bytecodealliance/actions/wasmtime/setup@v1
       - run: emela fmt --check
       - run: emela test --target ${{ matrix.target }}
