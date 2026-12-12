@@ -1,0 +1,6 @@
+[pome]
+name = "github.com/Allianaab2m/squids-emela"
+version = "0.1.0"
+emela = "0.29.0"
+module = "Sqids"
+license = "MIT"

@@ -1,0 +1,369 @@
+# The test suite of sqids/sqids-spec (encoding, alphabet, min length, blocklist), ported
+# case by case, plus the checks this port adds (Int64 range, overflow on decode).
+
+import Lib.{
+  DEFAULT,
+  DEFAULT_ALPHABET,
+  DEFAULT_OPTIONS,
+  InvalidAlphabet,
+  InvalidMinLength,
+  InvalidNumber,
+  MAX_VALUE,
+  MaxAttemptsReached,
+  Options,
+  Sqids,
+}
+
+fn make(options: Options) -> Sqids {
+  Lib.new(options) escape {
+    InvalidAlphabet(reason:)      -> panic("new rejected the alphabet: #{reason}")
+    InvalidMinLength(min_length:) -> panic("new rejected min_length #{Int.to_string(min_length)}")
+  }
+}
+
+fn with_alphabet(alphabet: String) -> Sqids {
+  make(Options(alphabet:, ..DEFAULT_OPTIONS))
+}
+
+fn with_min_length(min_length: Int) -> Sqids {
+  make(Options(min_length:, ..DEFAULT_OPTIONS))
+}
+
+fn with_blocklist(blocklist: List[String]) -> Sqids {
+  make(Options(blocklist:, ..DEFAULT_OPTIONS))
+}
+
+fn enc(s: Sqids, numbers: List[Int64]) -> String {
+  Lib.encode(s, numbers) escape {
+    InvalidNumber(number:) -> panic("encode rejected #{Int64.to_string(number)}")
+    MaxAttemptsReached     -> panic("encode reached max attempts")
+  }
+}
+
+fn new_error(options: Options) -> String {
+  Lib.new(options) |> Lib.decode("") |> inspect escape {
+    InvalidAlphabet(reason:)      -> reason
+    InvalidMinLength(min_length:) -> "min_length #{Int.to_string(min_length)}"
+  }
+}
+
+fn assert_pairs(s: Sqids, pairs: List[(String, List[Int64])]) {
+  pairs
+    |> List.each(|(id, numbers)| {
+      assert enc(s, numbers) == id
+      assert Lib.decode(s, id) == numbers
+    })
+}
+
+# ---- encoding ----
+
+@test
+fn encoding_simple() {
+  assert enc(DEFAULT, [1, 2, 3]) == "86Rf07"
+  assert Lib.decode(DEFAULT, "86Rf07") == [1, 2, 3]
+}
+
+@test
+fn encoding_different_inputs() {
+  numbers = [0, 0, 0, 1, 2, 3, 100, 1000, 100000, 1000000, MAX_VALUE]
+  assert Lib.decode(DEFAULT, enc(DEFAULT, numbers)) == numbers
+}
+
+@test
+fn encoding_incremental_numbers() {
+  assert_pairs(
+    DEFAULT,
+    [
+      ("bM", [0]),
+      ("Uk", [1]),
+      ("gb", [2]),
+      ("Ef", [3]),
+      ("Vq", [4]),
+      ("uw", [5]),
+      ("OI", [6]),
+      ("AX", [7]),
+      ("p6", [8]),
+      ("nJ", [9]),
+    ],
+  )
+}
+
+@test
+fn encoding_incremental_numbers_same_index_0() {
+  assert_pairs(
+    DEFAULT,
+    [
+      ("SvIz", [0, 0]),
+      ("n3qa", [0, 1]),
+      ("tryF", [0, 2]),
+      ("eg6q", [0, 3]),
+      ("rSCF", [0, 4]),
+      ("sR8x", [0, 5]),
+      ("uY2M", [0, 6]),
+      ("74dI", [0, 7]),
+      ("30WX", [0, 8]),
+      ("moxr", [0, 9]),
+    ],
+  )
+}
+
+@test
+fn encoding_incremental_numbers_same_index_1() {
+  assert_pairs(
+    DEFAULT,
+    [
+      ("SvIz", [0, 0]),
+      ("nWqP", [1, 0]),
+      ("tSyw", [2, 0]),
+      ("eX68", [3, 0]),
+      ("rxCY", [4, 0]),
+      ("sV8a", [5, 0]),
+      ("uf2K", [6, 0]),
+      ("7Cdk", [7, 0]),
+      ("3aWP", [8, 0]),
+      ("m2xn", [9, 0]),
+    ],
+  )
+}
+
+@test
+fn encoding_multi_input() {
+  numbers = List.range(0, 100) |> List.map(Int64.from_int)
+  assert Lib.decode(DEFAULT, enc(DEFAULT, numbers)) == numbers
+}
+
+@test
+fn encoding_no_numbers() {
+  assert enc(DEFAULT, []) == ""
+}
+
+@test
+fn decoding_an_empty_string() {
+  assert Lib.decode(DEFAULT, "") == []
+}
+
+@test
+fn decoding_an_id_with_an_invalid_character() {
+  assert Lib.decode(DEFAULT, "*") == []
+}
+
+@test
+fn encoding_a_negative_number_fails() {
+  result = Lib.encode(DEFAULT, [1, -1]) escape {
+    InvalidNumber(number:) -> Int64.to_string(number)
+    MaxAttemptsReached     -> "max attempts"
+  }
+  assert result == "-1"
+}
+
+# ---- alphabet ----
+
+@test
+fn alphabet_simple() {
+  s = with_alphabet("0123456789abcdef")
+  assert enc(s, [1, 2, 3]) == "489158"
+  assert Lib.decode(s, "489158") == [1, 2, 3]
+}
+
+@test
+fn alphabet_short() {
+  s = with_alphabet("abc")
+  assert Lib.decode(s, enc(s, [1, 2, 3])) == [1, 2, 3]
+}
+
+@test
+fn alphabet_long() {
+  s = with_alphabet(
+    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!@#$%^&*()-_+|{}[];:'\"/?.>,<`~",
+  )
+  assert Lib.decode(s, enc(s, [1, 2, 3])) == [1, 2, 3]
+}
+
+@test
+fn alphabet_multibyte_characters() {
+  assert new_error(Options(alphabet: "ë1092", ..DEFAULT_OPTIONS))
+    == "the alphabet cannot contain multibyte characters"
+}
+
+@test
+fn alphabet_repeating_characters() {
+  assert new_error(Options(alphabet: "aabcdefg", ..DEFAULT_OPTIONS))
+    == "the alphabet must contain unique characters"
+}
+
+@test
+fn alphabet_too_short() {
+  assert new_error(Options(alphabet: "ab", ..DEFAULT_OPTIONS))
+    == "the alphabet must have at least 3 characters"
+}
+
+# ---- min length ----
+
+const PADDED: String = "86Rf07xd4zBmiJXQG6otHEbew02c3PWsUOLZxADhCpKj7aVFv9I8RquYrNlSTM"
+
+@test
+fn min_length_simple() {
+  s = with_min_length(String.byte_size(DEFAULT_ALPHABET))
+  assert enc(s, [1, 2, 3]) == PADDED
+  assert Lib.decode(s, PADDED) == [1, 2, 3]
+}
+
+@test
+fn min_length_incremental() {
+  [
+    (6, "86Rf07"),
+    (7, "86Rf07x"),
+    (8, "86Rf07xd"),
+    (9, "86Rf07xd4"),
+    (10, "86Rf07xd4z"),
+    (11, "86Rf07xd4zB"),
+    (12, "86Rf07xd4zBm"),
+    (13, "86Rf07xd4zBmi"),
+    (62, PADDED),
+    (63, "#{PADDED}y"),
+    (64, "#{PADDED}yf"),
+    (65, "#{PADDED}yf1"),
+  ]
+    |> List.each(|(min_length, id)| {
+      s = with_min_length(min_length)
+      assert enc(s, [1, 2, 3]) == id
+      assert String.byte_size(enc(s, [1, 2, 3])) == min_length
+      assert Lib.decode(s, id) == [1, 2, 3]
+    })
+}
+
+@test
+fn min_length_incremental_numbers() {
+  assert_pairs(
+    with_min_length(62),
+    [
+      ("SvIzsqYMyQwI3GWgJAe17URxX8V924Co0DaTZLtFjHriEn5bPhcSkfmvOslpBu", [0, 0]),
+      ("n3qafPOLKdfHpuNw3M61r95svbeJGk7aAEgYn4WlSjXURmF8IDqZBy0CT2VxQc", [0, 1]),
+      ("tryFJbWcFMiYPg8sASm51uIV93GXTnvRzyfLleh06CpodJD42B7OraKtkQNxUZ", [0, 2]),
+      ("eg6ql0A3XmvPoCzMlB6DraNGcWSIy5VR8iYup2Qk4tjZFKe1hbwfgHdUTsnLqE", [0, 3]),
+      ("rSCFlp0rB2inEljaRdxKt7FkIbODSf8wYgTsZM1HL9JzN35cyoqueUvVWCm4hX", [0, 4]),
+      ("sR8xjC8WQkOwo74PnglH1YFdTI0eaf56RGVSitzbjuZ3shNUXBrqLxEJyAmKv2", [0, 5]),
+      ("uY2MYFqCLpgx5XQcjdtZK286AwWV7IBGEfuS9yTmbJvkzoUPeYRHr4iDs3naN0", [0, 6]),
+      ("74dID7X28VLQhBlnGmjZrec5wTA1fqpWtK4YkaoEIM9SRNiC3gUJH0OFvsPDdy", [0, 7]),
+      ("30WXpesPhgKiEI5RHTY7xbB1GnytJvXOl2p0AcUjdF6waZDo9Qk8VLzMuWrqCS", [0, 8]),
+      ("moxr3HqLAK0GsTND6jowfZz3SUx7cQ8aC54Pl1RbIvFXmEJuBMYVeW9yrdOtin", [0, 9]),
+    ],
+  )
+}
+
+@test
+fn min_lengths() {
+  inputs: List[List[Int64]] = [
+    [0],
+    [0, 0, 0, 0, 0],
+    [1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+    [100, 200, 300],
+    [1000, 2000, 3000],
+    [1000000],
+    [MAX_VALUE],
+  ]
+  [0, 1, 5, 10, 62]
+    |> List.each(|min_length| {
+      s = with_min_length(min_length)
+      inputs
+        |> List.each(|numbers| {
+          id = enc(s, numbers)
+          assert String.byte_size(id) >= min_length
+          assert Lib.decode(s, id) == numbers
+        })
+    })
+}
+
+@test
+fn min_length_out_of_range() {
+  assert new_error(Options(min_length: -1, ..DEFAULT_OPTIONS)) == "min_length -1"
+  assert new_error(Options(min_length: 256, ..DEFAULT_OPTIONS)) == "min_length 256"
+}
+
+# ---- blocklist ----
+
+@test
+fn blocklist_default_is_used_without_a_custom_one() {
+  assert Lib.decode(DEFAULT, "aho1e") == [4572721]
+  assert enc(DEFAULT, [4572721]) == "JExTR"
+}
+
+@test
+fn blocklist_empty_blocks_nothing() {
+  s = with_blocklist([])
+  assert Lib.decode(s, "aho1e") == [4572721]
+  assert enc(s, [4572721]) == "aho1e"
+}
+
+@test
+fn blocklist_custom_replaces_the_default() {
+  s = with_blocklist(["ArUO"])
+  assert Lib.decode(s, "aho1e") == [4572721]
+  assert enc(s, [4572721]) == "aho1e"
+  assert Lib.decode(s, "ArUO") == [100000]
+  assert enc(s, [100000]) == "QyG4"
+  assert Lib.decode(s, "QyG4") == [100000]
+}
+
+@test
+fn blocklist() {
+  s = with_blocklist(["JSwXFaosAN", "OCjV9JK64o", "rBHf", "79SM", "7tE6"])
+  assert enc(s, [1000000, 2000000]) == "1aYeB7bRUt"
+  assert Lib.decode(s, "1aYeB7bRUt") == [1000000, 2000000]
+}
+
+@test
+fn blocklist_words_still_decode() {
+  s = with_blocklist(["86Rf07", "se8ojk", "ARsz1p", "Q8AI49", "5sQRZO"])
+  ["86Rf07", "se8ojk", "ARsz1p", "Q8AI49", "5sQRZO"]
+    |> List.each(|id| assert Lib.decode(s, id) == [1, 2, 3])
+}
+
+@test
+fn blocklist_short_word() {
+  s = with_blocklist(["pnd"])
+  assert Lib.decode(s, enc(s, [1000])) == [1000]
+}
+
+@test
+fn blocklist_filtering_in_new() {
+  s = make(Options(alphabet: "ABCDEFGHIJKLMNOPQRSTUVWXYZ", min_length: 0, blocklist: ["sxnzkl"]))
+  id = enc(s, [1, 2, 3])
+  assert id == "IBSHOZ"
+  assert Lib.decode(s, id) == [1, 2, 3]
+}
+
+@test
+fn blocklist_max_encoding_attempts() {
+  s = make(Options(alphabet: "abc", min_length: 3, blocklist: ["cab", "abc", "bca"]))
+  result = Lib.encode(s, [0]) escape {
+    MaxAttemptsReached -> "max attempts"
+    InvalidNumber(_)   -> "invalid number"
+  }
+  assert result == "max attempts"
+}
+
+@test
+fn blocklist_specific_is_blocked_scenarios() {
+  # short words or IDs match only as a whole
+  assert enc(with_blocklist(["hey"]), [100]) == "86u"
+  assert enc(with_blocklist(["86u"]), [100]) == "sec"
+  assert enc(with_blocklist(["vFo"]), [1000000]) == "gMvFo"
+  # words with digits match only at either end
+  assert enc(with_blocklist(["lP3i"]), [100, 202, 303, 404]) == "oDqljxrokxRt"
+  assert enc(with_blocklist(["1HkYs"]), [100, 202, 303, 404]) == "oDqljxrokxRt"
+  assert enc(with_blocklist(["0hfxX"]), [101, 202, 303, 404, 505, 606, 707])
+    == "862REt0hfxXVdsLG8vGWD"
+  # other words match anywhere
+  assert enc(with_blocklist(["hfxX"]), [101, 202, 303, 404, 505, 606, 707])
+    == "seu8n1jO9C4KQQDxdOxsK"
+}
+
+# ---- this port ----
+
+@test
+fn decoding_a_number_past_max_value_is_empty() {
+  # 2^63 - 1 round-trips; an ID of more digits than fit in Int64 decodes to []
+  assert Lib.decode(DEFAULT, enc(DEFAULT, [MAX_VALUE])) == [MAX_VALUE]
+  assert Lib.decode(DEFAULT, "bzzzzzzzzzzzzzzzzzzz") == []
+}

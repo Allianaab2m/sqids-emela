@@ -1,0 +1,18 @@
+# The example of the README: `emela run`. Inside the package the root module is `Lib`.
+import Lib.{DEFAULT, DEFAULT_OPTIONS, Options}
+import Std.Console.{Console, SystemConsole}
+
+fn main() {
+  with SystemConsole {
+    console <- Console
+    id = DEFAULT.encode([1, 2, 3])
+    console.print_line(id)
+    console.print_line(inspect(DEFAULT.decode(id)))
+
+    padded = Lib.new(Options(min_length: 10, ..DEFAULT_OPTIONS))
+    console.print_line(padded.encode([1, 2, 3]))
+
+    hex = Lib.new(Options(alphabet: "0123456789abcdef", ..DEFAULT_OPTIONS))
+    console.print_line(hex.encode([1, 2, 3]))
+  }
+}

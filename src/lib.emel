@@ -1,0 +1,367 @@
+# Short, unique, URL-safe IDs from numbers (a port of Sqids, https://sqids.org).
+#
+# ```emela
+# import Sqids.{DEFAULT, DEFAULT_OPTIONS, Options}
+#
+# id = DEFAULT.encode([1, 2, 3])          # "86Rf07"
+# DEFAULT.decode(id)                      # [1, 2, 3]
+#
+# padded = Sqids.new(Options(min_length: 10, ..DEFAULT_OPTIONS))
+# padded.encode([1, 2, 3])                # "86Rf07xd4z"
+# ```
+#
+# The IDs are the same as those of every other Sqids implementation that is given the same
+# alphabet, minimum length and blocklist. Numbers are `Int64`, 0 to 2^63 - 1 (`MAX_VALUE`).
+# Sqids is not encryption: anyone can decode an ID.
+
+import Blocklist.{WORDS}
+import Std.Array.{Array}
+
+## The 62 characters `a-z`, `A-Z` and `0-9`, in this order.
+pub const DEFAULT_ALPHABET: String = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+
+## The fewest characters an alphabet can have.
+pub const MIN_ALPHABET_LENGTH: Int = 3
+
+## The largest `min_length` that `new` accepts.
+pub const MIN_LENGTH_LIMIT: Int = 255
+
+## Words that do not appear in an ID made with the default options (the list of sqids-spec).
+pub const DEFAULT_BLOCKLIST: List[String] = WORDS
+
+## What `new` makes an encoder from.
+##
+## - `alphabet`: the characters of the IDs. ASCII only, at least 3, none repeated
+## - `min_length`: IDs shorter than this are padded. 0 to 255
+## - `blocklist`: words that MUST NOT appear in an ID, compared case-insensitively. Words of
+##   fewer than 3 characters, and words with a character outside the alphabet, are ignored
+pub type Options(alphabet: String, min_length: Int, blocklist: List[String])
+
+## The alphabet `DEFAULT_ALPHABET`, no padding, and `DEFAULT_BLOCKLIST`.
+pub const DEFAULT_OPTIONS: Options = Options(
+  alphabet: DEFAULT_ALPHABET,
+  min_length: 0,
+  blocklist: DEFAULT_BLOCKLIST,
+)
+
+## An alphabet that `new` does not accept. `reason` says why.
+pub error InvalidAlphabet(reason: String) derive Show
+
+## A `min_length` outside 0 to 255.
+pub error InvalidMinLength(min_length: Int) derive Show
+
+## A number of `encode` outside 0 to `MAX_VALUE` (that is, a negative one).
+pub error InvalidNumber(number: Int64) derive Show
+
+## Every one of the `alphabet length + 1` candidate IDs contains a blocked word.
+pub error MaxAttemptsReached derive Show
+
+## An encoder and decoder, checked once by `new`. `chars` is the shuffled alphabet as code
+## points; `blocked` is the cleaned, lowercase blocklist.
+pub opaque type Sqids(chars: Array[Int], padding: Int, blocked: List[String])
+
+## The encoder with `DEFAULT_OPTIONS`.
+pub const DEFAULT: Sqids = build(String.code_points(DEFAULT_ALPHABET), 0, DEFAULT_BLOCKLIST)
+
+## The largest number `encode` accepts, 2^63 - 1.
+pub const MAX_VALUE: Int64 = 9223372036854775807
+
+## An encoder with the given options.
+pub fn new(options: Options) -> Sqids fails InvalidAlphabet | InvalidMinLength {
+  chars = String.code_points(options.alphabet)
+  if List.any(chars, |c| c > 127) {
+    fail InvalidAlphabet(reason: "the alphabet cannot contain multibyte characters")
+  }
+  if List.length(chars) < MIN_ALPHABET_LENGTH {
+    fail InvalidAlphabet(reason: "the alphabet must have at least 3 characters")
+  }
+  if has_neighbours_equal(List.sort(chars)) {
+    fail InvalidAlphabet(reason: "the alphabet must contain unique characters")
+  }
+  if options.min_length < 0 || options.min_length > MIN_LENGTH_LIMIT {
+    fail InvalidMinLength(min_length: options.min_length)
+  }
+  build(chars, options.min_length, options.blocklist)
+}
+
+## The ID of `numbers`. `[]` gives `""`. A negative number is `InvalidNumber`.
+##
+## When an ID contains a blocked word, the next candidate is tried. `MaxAttemptsReached` only
+## happens with a blocklist that covers every candidate, which the default one does not.
+pub fn encode(s: Sqids, numbers: List[Int64]) -> String fails InvalidNumber | MaxAttemptsReached {
+  List.find(numbers, |n| n < 0) match {
+    Some(n) -> fail InvalidNumber(number: n)
+    None    -> ()
+  }
+  if List.is_empty(numbers) { "" } else { encode_attempt(s, numbers, 0) }
+}
+
+## The numbers of `id`. `[]` for `""`, for an ID with a character outside the alphabet, and
+## for an ID whose number does not fit in `Int64`.
+##
+## Any string of the alphabet decodes to something, so check that `encode` gives `id` back if
+## only canonical IDs are acceptable.
+pub fn decode(s: Sqids, id: String) -> List[Int64] {
+  code_points = String.code_points(id)
+  code_points match {
+    [] -> []
+    [prefix, ..rest] -> {
+      if List.all(code_points, |c| Option.is_some(index_of(s.chars, c))) {
+        offset = index_of(s.chars, prefix) |> Option.or(0)
+        decode_chunks(rest, Array.reverse(rotate(s.chars, offset)), [])
+      } else {
+        []
+      }
+    }
+  }
+}
+
+# ---- construction ----
+
+fn build(chars: List[Int], min_length: Int, blocklist: List[String]) -> Sqids {
+  lowercase = List.map(chars, ascii_lowercase)
+  Sqids(
+    chars: shuffle(Array.from_list(chars)),
+    padding: min_length,
+    blocked: List.filter_map(blocklist, |w| clean_word(w, lowercase)),
+  )
+}
+
+# The word in lowercase, if it has at least 3 characters and all of them are in the alphabet
+# (compared in lowercase). Otherwise it can never match and is dropped.
+fn clean_word(word: String, alphabet: List[Int]) -> Option[String] {
+  lower = String.to_ascii_lowercase(word)
+  code_points = String.code_points(lower)
+  if List.length(code_points) < 3 {
+    None
+  } else if List.all(code_points, |c| List.any(alphabet, |a| a == c)) {
+    Some(lower)
+  } else {
+    None
+  }
+}
+
+fn has_neighbours_equal(sorted: List[Int]) -> Bool {
+  sorted match {
+    [a, b, ..rest] -> if a == b { True } else { has_neighbours_equal([b, ..rest]) }
+    _              -> False
+  }
+}
+
+# ---- encoding ----
+
+fn encode_attempt(s: Sqids, numbers: List[Int64], increment: Int) -> String
+  fails MaxAttemptsReached {
+  size = Array.size(s.chars)
+  if increment > size { fail MaxAttemptsReached }
+  offset = (seed(s.chars, numbers, 0, List.length(numbers)) % size + increment) % size
+  rotated = rotate(s.chars, offset)
+  (parts, alphabet) = encode_parts(numbers, Array.reverse(rotated), [[at(rotated, 0)]])
+  id = pad(List.flatten(List.reverse(parts)), alphabet, s.padding) |> to_string
+  if is_blocked(s.blocked, id) { encode_attempt(s, numbers, increment + 1) } else { id }
+}
+
+# The semi-random offset: the number count, plus for each number its position and the code
+# point of the character it indexes (modulo the alphabet size).
+fn seed(chars: Array[Int], numbers: List[Int64], i: Int, acc: Int) -> Int {
+  numbers match {
+    [] -> acc
+    [n, ..rest] -> {
+      c = at(chars, Int64.to_int(n % Int64.from_int(Array.size(chars))))
+      seed(chars, rest, i + 1, acc + c + i)
+    }
+  }
+}
+
+# Each number in the alphabet without its first character, which separates the numbers. The
+# alphabet is shuffled after every separator. `acc` holds the parts in reverse; the alphabet
+# after the last number is returned for the padding.
+fn encode_parts(
+  numbers: List[Int64],
+  alphabet: Array[Int],
+  acc: List[List[Int]],
+) -> (List[List[Int]], Array[Int]) {
+  numbers match {
+    []  -> (acc, alphabet)
+    [n] -> ([to_id(n, without_separator(alphabet)), ..acc], alphabet)
+    [n, ..rest] -> {
+      parts = [[at(alphabet, 0)], to_id(n, without_separator(alphabet)), ..acc]
+      encode_parts(rest, shuffle(alphabet), parts)
+    }
+  }
+}
+
+# A separator, then characters of ever-shuffled alphabets until the ID is `min_length` long.
+# Two separators in a row (or a separator at the end) tell the decoder the rest is padding.
+fn pad(id: List[Int], alphabet: Array[Int], min_length: Int) -> List[Int] {
+  if List.length(id) < min_length {
+    fill(List.append(id, [at(alphabet, 0)]), alphabet, min_length)
+  } else {
+    id
+  }
+}
+
+fn fill(id: List[Int], alphabet: Array[Int], min_length: Int) -> List[Int] {
+  missing = min_length - List.length(id)
+  if missing <= 0 {
+    id
+  } else {
+    shuffled = shuffle(alphabet)
+    more = Array.slice(shuffled, 0, Int.min(missing, Array.size(shuffled))) |> Array.to_list
+    fill(List.append(id, more), shuffled, min_length)
+  }
+}
+
+# The digits of `n` in base `size(alphabet)`, most significant first.
+fn to_id(n: Int64, alphabet: Array[Int]) -> List[Int] {
+  digits(n, alphabet, Int64.from_int(Array.size(alphabet)), [])
+}
+
+fn digits(n: Int64, alphabet: Array[Int], base: Int64, acc: List[Int]) -> List[Int] {
+  next = [at(alphabet, Int64.to_int(n % base)), ..acc]
+  if n / base > 0 { digits(n / base, alphabet, base, next) } else { next }
+}
+
+# Short words (or a short ID) match only the whole ID. Words with a digit (leet speak) match
+# only at either end. Other words match anywhere.
+fn is_blocked(words: List[String], id: String) -> Bool {
+  lower = String.to_ascii_lowercase(id)
+  length = String.byte_size(lower)
+  List.any(words, |word| {
+    word_length = String.byte_size(word)
+    if word_length > length {
+      False
+    } else if length <= 3 || word_length <= 3 {
+      lower == word
+    } else if has_digit(word) {
+      String.starts_with(lower, word) || String.ends_with(lower, word)
+    } else {
+      String.contains(lower, word)
+    }
+  })
+}
+
+fn has_digit(word: String) -> Bool {
+  String.code_points(word) |> List.any(|c| c >= 48 && c <= 57)
+}
+
+# ---- decoding ----
+
+fn decode_chunks(id: List[Int], alphabet: Array[Int], acc: List[Int64]) -> List[Int64] {
+  id match {
+    [] -> List.reverse(acc)
+    _ -> {
+      (chunk, rest) = split_at(id, at(alphabet, 0), [])
+      if List.is_empty(chunk) {
+        # a separator right after another one: the rest is padding
+        List.reverse(acc)
+      } else {
+        to_number(chunk, without_separator(alphabet)) match {
+          None -> []
+          Some(n) -> rest match {
+            Some(after) -> decode_chunks(after, shuffle(alphabet), [n, ..acc])
+            None        -> List.reverse([n, ..acc])
+          }
+        }
+      }
+    }
+  }
+}
+
+# The code points before the first `separator`, and those after it (`None` if there is no
+# separator).
+fn split_at(id: List[Int], separator: Int, acc: List[Int]) -> (List[Int], Option[List[Int]]) {
+  id match {
+    [] -> (List.reverse(acc), None)
+    [c, ..rest] -> if c == separator {
+      (List.reverse(acc), Some(rest))
+    } else {
+      split_at(rest, separator, [c, ..acc])
+    }
+  }
+}
+
+# The number whose digits in base `size(alphabet)` are `chunk`. `None` past 2^64 - 1.
+fn to_number(chunk: List[Int], alphabet: Array[Int]) -> Option[Int64] {
+  base = Int64.from_int(Array.size(alphabet))
+  List.fold(chunk, Some(0), |acc, c| {
+    Option.and_then(acc, |n| {
+      digit = Int64.from_int(index_of(alphabet, c) |> Option.or(0))
+      if n > (MAX_VALUE - digit) / base { None } else { Some(n * base + digit) }
+    })
+  })
+}
+
+# ---- alphabets ----
+
+# The same shuffle as every Sqids implementation, so IDs agree across languages.
+fn shuffle(chars: Array[Int]) -> Array[Int] {
+  shuffle_from(chars, 0, Array.size(chars) - 1)
+}
+
+fn shuffle_from(chars: Array[Int], i: Int, j: Int) -> Array[Int] {
+  if j <= 0 {
+    chars
+  } else {
+    r = (i * j + at(chars, i) + at(chars, j)) % Array.size(chars)
+    a = at(chars, i)
+    b = at(chars, r)
+    swapped = chars |> Array.set(i, b) |> Array.set(r, a)
+    shuffle_from(swapped, i + 1, j - 1)
+  }
+}
+
+# The characters from `offset` on, then those before it.
+fn rotate(chars: Array[Int], offset: Int) -> Array[Int] {
+  size = Array.size(chars)
+  Array.append(Array.slice(chars, offset, size), Array.slice(chars, 0, offset))
+}
+
+fn without_separator(alphabet: Array[Int]) -> Array[Int] {
+  Array.slice(alphabet, 1, Array.size(alphabet))
+}
+
+fn index_of(chars: Array[Int], c: Int) -> Option[Int] {
+  Array.find_index(chars, |x| x == c)
+}
+
+fn at(chars: Array[Int], i: Int) -> Int {
+  Array.get(chars, i) match {
+    Some(c) -> c
+    None -> panic(
+      "index #{Int.to_string(i)} is outside an alphabet of #{Int.to_string(Array.size(chars))}",
+    )
+  }
+}
+
+fn ascii_lowercase(c: Int) -> Int {
+  if c >= 65 && c <= 90 { c + 32 } else { c }
+}
+
+fn to_string(code_points: List[Int]) -> String {
+  code_points |> List.filter_map(String.from_code_point) |> List.join("")
+}
+
+@test
+fn shuffle_matches_the_spec() {
+  shuffled = |s| shuffle(Array.from_list(String.code_points(s))) |> Array.to_list |> to_string
+  assert shuffled(DEFAULT_ALPHABET)
+    == "fwjBhEY2uczNPDiloxmvISCrytaJO4d71T0W3qnMZbXVHg6eR8sAQ5KkpLUGF9"
+  assert shuffled("0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ")
+    == "ec38UaynYXvoxSK7RV9uZ1D2HEPw6isrdzAmBNGT5OCJLk0jlFbtqWQ4hIpMgf"
+  assert shuffled("1023456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ")
+    == "xI3RUayk1MSolQK7e09zYmFpVXPwHiNrdfBJ6ZAT5uCWbntgcDsEqjv4hLG28O"
+  assert shuffled("0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXZY")
+    == "x038UaykZMSolIK7RzcbYmFpgXEPHiNr1d2VfGAT5uJWQetjvDswqn94hLC6BO"
+  assert shuffled("0123456789") == "4086517392"
+  assert shuffled("12345") == "24135"
+  assert shuffled("abcdefghijklmnopqrstuvwxyz") == "lbfziqvscptmyxrekguohwjand"
+  assert shuffled("ABCDEFGHIJKLMNOPQRSTUVWXYZ") == "ZXBNSIJQEDMCTKOHVWFYUPLRGA"
+}
+
+@test
+fn to_number_rejects_overflow() {
+  alphabet = Array.from_list(String.code_points("0123456789"))
+  assert to_number(String.code_points("9223372036854775807"), alphabet) == Some(MAX_VALUE)
+  assert to_number(String.code_points("9223372036854775808"), alphabet) == None
+}
